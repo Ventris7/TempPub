@@ -1,0 +1,19 @@
+Private Function BuildWellSql(ByVal wellNo As String) As String
+
+    Dim re As Object
+    Dim cleanWell As String
+
+    Set re = CreateObject("VBScript.RegExp")
+
+    re.Pattern = "[A-Za-zА-Яа-яЁё]+$"
+    re.Global = False
+
+    cleanWell = re.Replace(Trim$(wellNo), "")
+    cleanWell = Replace(cleanWell, "'", "''")
+
+    BuildWellSql = _
+        "select t.well_id, t.skv_no " & _
+        "from anita.tmp_well_rep2026 t " & _
+        "where t.skv_no like '" & cleanWell & "%'"
+
+End Function
