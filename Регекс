@@ -1,0 +1,26 @@
+re.Pattern = "скважин[а-яё]*\s*" & _
+             "(?:№\s*)?([0-9]+(?:[-/][0-9]+)*[A-Za-zА-Яа-яЁё]*)"
+
+
+
+Private Function BuildWellSql(ByVal wellNo As String) As String
+
+    Dim re As Object
+    Dim cleanWell As String
+
+    Set re = CreateObject("VBScript.RegExp")
+
+    ' Удаляем все буквы в конце номера скважины
+    re.Pattern = "[A-Za-zА-Яа-яЁё]+$"
+    re.Global = False
+
+    cleanWell = re.Replace(Trim$(wellNo), "")
+    cleanWell = Replace(cleanWell, "'", "''")
+
+    ' Формируем SQL с LIKE
+    BuildWellSql = _
+        "select t.well_id, t.skv_no " & _
+        "from anita.tmp_well_rep2026 t " & _
+        "where t.skv_no like '" & cleanWell & "%'"
+
+End Function
