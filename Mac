@@ -1,0 +1,276 @@
+Option Explicit
+
+Public Sub ExportWellsFromWord()
+
+    Dim cn As Object
+    Dim rs As Object
+    Dim wdApp As Object
+    Dim wdDoc As Object
+    Dim fso As Object
+    Dim folder As Object
+    Dim file As Object
+    Dim wells As Object
+    Dim wellFiles As Object
+    Dim ws As Worksheet
+    Dim dlg As FileDialog
+
+    Dim folderPath As String
+    Dim docText As String
+    Dim wellNo As Variant
+    Dim sql As String
+    Dim rowNo As Long
+    Dim fieldIndex As Long
+    Dim headersWritten As Boolean
+    Dim fileName As String
+    Dim key As Variant
+    Dim errors As String
+
+    On Error GoTo FatalError
+
+    Set dlg = Application.FileDialog(msoFileDialogFolderPicker)
+    dlg.Title = "Выберите папку с документами Word"
+
+    If dlg.Show <> -1 Then Exit Sub
+    folderPath = dlg.SelectedItems(1)
+
+    Set wells = CreateObject("Scripting.Dictionary")
+    wells.CompareMode = vbTextCompare
+
+    Set wellFiles = CreateObject("Scripting.Dictionary")
+    wellFiles.CompareMode = vbTextCompare
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    Set folder = fso.GetFolder(folderPath)
+
+    Set wdApp = CreateObject("Word.Application")
+    wdApp.Visible = False
+    wdApp.DisplayAlerts = 0
+
+    Application.ScreenUpdating = False
+
+    ' Читаем все документы в папке
+    For Each file In folder.Files
+
+        fileName = file.Name
+
+        If Left$(fileName, 2) <> "~$" Then
+
+            If LCase$(fso.GetExtensionName(fileName)) = "doc" _
+                Or LCase$(fso.GetExtensionName(fileName)) = "docx" _
+                Or LCase$(fso.GetExtensionName(fileName)) = "docm" Then
+
+                Set wdDoc = Nothing
+                On Error Resume Next
+
+                Set wdDoc = wdApp.Documents.Open( _
+                    FileName:=file.Path, _
+                    ReadOnly:=True, _
+                    AddToRecentFiles:=False, _
+                    Visible:=False)
+
+                If Err.Number <> 0 Then
+                    errors = errors & fileName & ": " & _
+                             Err.Description & vbCrLf
+                    Err.Clear
+                End If
+
+                On Error GoTo FatalError
+
+                If Not wdDoc Is Nothing Then
+
+                    ' Основной текст и таблицы Word
+                    docText = wdDoc.Content.Text
+
+                    CollectWells docText, fileName, _
+                                 wells, wellFiles
+
+                    wdDoc.Close SaveChanges:=False
+                    Set wdDoc = Nothing
+
+                End If
+
+            End If
+        End If
+    Next file
+
+    wdApp.Quit
+    Set wdApp = Nothing
+
+    If wells.Count = 0 Then
+        MsgBox "Номера скважин не найдены." & vbCrLf & errors
+        GoTo CleanUp
+    End If
+
+    ' Используем существующее подключение cn.
+    ' Если оно не глобальное, замени этот блок
+    ' на создание своего ADODB.Connection.
+    Set cn = CreateObject("ADODB.Connection")
+
+    ' УКАЖИ СВОЮ СТРОКУ ПОДКЛЮЧЕНИЯ
+    cn.Open "Provider=OraOLEDB.Oracle;" & _
+            "Data Source=YOUR_ORACLE_SERVICE;" & _
+            "User ID=YOUR_USER;" & _
+            "Password=YOUR_PASSWORD;"
+
+    Set ws = ThisWorkbook.Worksheets.Add
+    ws.Name = "Скважины_" & Format(Now, "hhmmss")
+
+    ws.Cells(1, 1).Value = "Номер из Word"
+    ws.Cells(1, 2).Value = "Документы"
+
+    rowNo = 2
+
+    For Each wellNo In wells.Keys
+
+        sql = BuildWellSql(CStr(wellNo))
+
+        Set rs = CreateObject("ADODB.Recordset")
+
+        On Error Resume Next
+        rs.Open sql, cn, 0, 1
+
+        If Err.Number <> 0 Then
+            errors = errors & CStr(wellNo) & ": " & _
+                     Err.Description & vbCrLf
+            Err.Clear
+            Set rs = Nothing
+        End If
+
+        On Error GoTo FatalError
+
+        If Not rs Is Nothing Then
+
+            If Not headersWritten Then
+
+                For fieldIndex = 0 To rs.Fields.Count - 1
+                    ws.Cells(1, fieldIndex + 3).Value = _
+                        rs.Fields(fieldIndex).Name
+                Next fieldIndex
+
+                headersWritten = True
+            End If
+
+            If rs.EOF Then
+
+                ws.Cells(rowNo, 1).Value = CStr(wellNo)
+                ws.Cells(rowNo, 2).Value = wellFiles(wellNo)
+                ws.Cells(rowNo, 3).Value = "Не найдена"
+                rowNo = rowNo + 1
+
+            Else
+
+                Do Until rs.EOF
+
+                    ws.Cells(rowNo, 1).Value = CStr(wellNo)
+                    ws.Cells(rowNo, 2).Value = wellFiles(wellNo)
+
+                    For fieldIndex = 0 To rs.Fields.Count - 1
+                        If Not IsNull(rs.Fields(fieldIndex).Value) Then
+                            ws.Cells(rowNo, fieldIndex + 3).Value = _
+                                rs.Fields(fieldIndex).Value
+                        End If
+                    Next fieldIndex
+
+                    rowNo = rowNo + 1
+                    rs.MoveNext
+
+                Loop
+
+            End If
+
+            rs.Close
+            Set rs = Nothing
+
+        End If
+
+    Next wellNo
+
+    ws.Rows(1).Font.Bold = True
+    ws.Columns.AutoFit
+    ws.Range("A1").CurrentRegion.AutoFilter
+
+    MsgBox "Готово!" & vbCrLf & _
+           "Уникальных скважин: " & wells.Count & vbCrLf & _
+           "Строк результата: " & rowNo - 2 & vbCrLf & _
+           errors, vbInformation
+
+CleanUp:
+    On Error Resume Next
+    If Not rs Is Nothing Then
+        If rs.State = 1 Then rs.Close
+    End If
+    If Not cn Is Nothing Then
+        If cn.State = 1 Then cn.Close
+    End If
+    If Not wdDoc Is Nothing Then wdDoc.Close False
+    If Not wdApp Is Nothing Then wdApp.Quit
+    Application.ScreenUpdating = True
+    Exit Sub
+
+FatalError:
+    MsgBox "Ошибка: " & Err.Description, vbCritical
+    Resume CleanUp
+
+End Sub
+
+Private Sub CollectWells( _
+    ByVal sourceText As String, _
+    ByVal fileName As String, _
+    ByRef wells As Object, _
+    ByRef wellFiles As Object)
+
+    Dim re As Object
+    Dim matches As Object
+    Dim match As Object
+    Dim wellNo As String
+
+    Set re = CreateObject("VBScript.RegExp")
+
+    re.Global = True
+    re.IgnoreCase = True
+
+    ' Скважина 530-23п
+    ' скв. 530-23
+    ' скважины 530-23п
+    re.Pattern = "скважин[а-я]*\s*" & _
+                 "(?:№\s*)?([0-9]+(?:[-/][0-9A-Za-zА-Яа-я]+)*)"
+
+    Set matches = re.Execute(sourceText)
+
+    For Each match In matches
+
+        wellNo = Trim$(match.SubMatches(0))
+
+        If Len(wellNo) > 0 Then
+
+            If Not wells.Exists(wellNo) Then
+
+                wells.Add wellNo, True
+                wellFiles.Add wellNo, fileName
+
+            ElseIf InStr(1, wellFiles(wellNo), _
+                             fileName, vbTextCompare) = 0 Then
+
+                wellFiles(wellNo) = wellFiles(wellNo) & _
+                                    "; " & fileName
+            End If
+
+        End If
+
+    Next match
+
+End Sub
+
+Private Function BuildWellSql(ByVal wellNo As String) As String
+
+    Dim escapedWell As String
+
+    escapedWell = Replace(wellNo, "'", "''")
+
+    BuildWellSql = _
+        "select t.well_id, t.skv_no " & _
+        "from anita.tmp_well_rep2026 t " & _
+        "where upper(t.skv_no) like upper('" & _
+        escapedWell & "%')"
+
+End Function
