@@ -1,0 +1,12 @@
+Private Function BuildWellSql(ByVal wellNo As String) As String
+
+    Dim escapedWell As String
+
+    escapedWell = Replace(Trim$(wellNo), "'", "''")
+
+    BuildWellSql = _
+        "select t.well_id, t.skv_no " & _
+        "from anita.tmp_well_rep2026 t " & _
+        "where upper(trim(t.skv_no)) = upper('" & escapedWell & "')"
+
+End Function
